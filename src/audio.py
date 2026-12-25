@@ -2,13 +2,15 @@
 The sound of the film, computed from scratch with numpy: no samples. Everything is driven by the same track as the pictures: paw touches, camera speed,
 head turns, slow motion. Birds and hawk have places in the forest, so they swing round when the squirrel turns its head."""
 import sys, os, wave, numpy as np
+from concurrent.futures import ThreadPoolExecutor
+from scipy import fft as _sfft
 from scipy.signal import fftconvolve
 from scipy.ndimage import gaussian_filter1d, minimum_filter1d
 HERE = os.path.dirname(os.path.abspath(__file__)); TR = dict(np.load(HERE + '/../build/track.npz')); SR = 48000; DUR = 30.; N = int(SR * DUR); t = np.arange(N) / SR; FR = np.arange(900) / 30.
 def tk(x, sm=0.): x = np.asarray(x, float); x = gaussian_filter1d(x, sm, axis=0) if sm else x; return np.interp(t, FR, x) if x.ndim == 1 else np.stack([np.interp(t, FR, x[:, k]) for k in range(x.shape[1])], 1)
 def ss(a, b, x): q = np.clip((x - a) / (b - a), 0, 1); return q * q * (3 - 2 * q)
 def rng(s): return np.random.default_rng(s)
-def filt(x, fn): f = np.fft.rfftfreq(len(x), 1 / SR); return np.fft.irfft(np.fft.rfft(x) * fn(f), len(x))
+def filt(x, fn): f = _sfft.rfftfreq(len(x), 1 / SR); return _sfft.irfft(_sfft.rfft(x, workers=-1) * fn(f), len(x), workers=-1)
 def band(lo, hi, s=2): return lambda f: 1 / np.sqrt((1 + (lo / np.maximum(f, 1.)) ** (2 * s)) * (1 + (f / hi) ** (2 * s)))
 def noise(n, seed, fn): y = filt(rng(seed).normal(size=n), fn); return y / y.std()
 def drift(seed, fc, n=N): m = int(n / SR * fc * 8) + 16; y = gaussian_filter1d(rng(seed).normal(size=m), 3.2, mode='wrap'); return np.interp(np.arange(n) / SR * fc * 8, np.arange(m), y / y.std())
@@ -189,9 +191,22 @@ def raptor():
 
 GAIN = 1.75
 if __name__ == '__main__':
-    out = sys.argv[1]; self_ = paws() * .95 + events() + breath() + heart(); room = conv(self_, DEN) * st(IN) * .55 + conv(self_, FAR) * st(OPEN) * .10; stems = dict(ambience=outside(ambience() * st(1 - .45 * ss(21.35, 21.8, t) * (1 - ss(23.4, 24.2, t)))), birds=outside(birds()), hawk=outside(raptor()), near=self_ + room, rush=rush()); mix = sum(stems.values()) * st(FADE)
+    out = sys.argv[1]
+    with ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 4)) as ex:
+        f_paws = ex.submit(paws)
+        f_ev = ex.submit(events)
+        f_br = ex.submit(breath)
+        f_ht = ex.submit(heart)
+        f_amb = ex.submit(lambda: outside(ambience() * st(1 - .45 * ss(21.35, 21.8, t) * (1 - ss(23.4, 24.2, t)))))
+        f_brd = ex.submit(lambda: outside(birds()))
+        f_hwk = ex.submit(lambda: outside(raptor()))
+        f_rsh = ex.submit(rush)
+        self_ = f_paws.result() * .95 + f_ev.result() + f_br.result() + f_ht.result()
+        room = conv(self_, DEN) * st(IN) * .55 + conv(self_, FAR) * st(OPEN) * .10
+        stems = dict(ambience=f_amb.result(), birds=f_brd.result(), hawk=f_hwk.result(), near=self_ + room, rush=f_rsh.result())
+    mix = sum(stems.values()) * st(FADE)
     mix = mix * GAIN; pk = np.abs(mix).max(1); lim = .80; g = np.minimum(1, lim / np.maximum(pk, 1e-9)); g = gaussian_filter1d(minimum_filter1d(g, int(.012 * SR)), .004 * SR); mix = mix * st(g); mix = np.tanh(mix * 1.05) / 1.05
     print('peak %.3f  rms %.4f  strongest limiting %.2f' % (np.abs(mix).max(), np.sqrt((mix ** 2).mean()), g.min()))
     for k, x in stems.items(): print('%-9s rms %.4f  peak %.3f' % (k, np.sqrt((x ** 2).mean()), np.abs(x).max()))
-    d = rng(1).triangular(-1, 0, 1, mix.shape) / 32767; y = (np.clip(mix * .97 + d, -1, 1) * 32767).astype('<i2'); W = wave.open(out, 'wb'); W.setnchannels(2); W.setsampwidth(2); W.setframerate(SR); W.writeframes(y.tobytes()); W.close()
+    d = rng(1).triangular(-1, 0, 1, mix.shape) / 32767; y = (np.clip(mix * .97 + d, -1, 1) * 32767).astype('<i2'); tmp_wav = out + '.part.wav'; W = wave.open(tmp_wav, 'wb'); W.setnchannels(2); W.setsampwidth(2); W.setframerate(SR); W.writeframes(y.tobytes()); W.close(); os.replace(tmp_wav, out)
     if len(sys.argv) > 2: np.savez(sys.argv[2] + '/stems.npz', **{k: x.astype(np.float32) for k, x in stems.items()})

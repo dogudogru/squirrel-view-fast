@@ -31,9 +31,10 @@ def nut():
 def hands(frames=range(505, 544, 6)):
     """Underside of both hands as they rest beside the nut (typical height while the fingers shift)."""
     T = np.load(ROOT + '/build/track.npz'); L = []
+    paws = {n: Paw(GEO + 'paw.npz', s, skin_only=True) for n, s in (('L', 1), ('R', -1))}
     for i in frames:
         lo, hi = maps()
-        for n, s in (('L', 1), ('R', -1)): p = Paw(GEO + 'paw.npz', s); raster(p.pose(*[T[f'{k}{n}'][i, 1] for k in 'wRefsh'])[0], p.F, lo, hi, 3)
+        for n, p in paws.items(): raster(p.pose(*[T[f'{k}{n}'][i, 1] for k in 'wRefsh'], need_fur=False)[0], p.F, lo, hi, 3)
         L.append(lo)
     return np.sort(np.array(L), 0)[len(L) // 3]
 def bed(S, Z, sink, s, cap, reach=.0032):

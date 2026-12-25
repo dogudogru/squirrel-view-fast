@@ -3,6 +3,10 @@
 !/.gitignore
 !/README.md
 !/make.sh
+!/build_fast.py
+!/colab_squirrel_fast.ipynb
 !/src/
 !/src/*.py
+!/tests/
+!/tests/*.py
 !/LICENSE

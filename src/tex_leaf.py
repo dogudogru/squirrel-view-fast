@@ -86,18 +86,33 @@ def humus(N=2048, S=1.0):
     return h - h.min(), np.clip(col, .004, .5)
 
 if __name__ == '__main__':
+    import os
+    from concurrent.futures import ThreadPoolExecutor
+    os.makedirs(OUT, exist_ok=True)
+    png_fast = [cv2.IMWRITE_PNG_COMPRESSION, 1]
     A = np.zeros((CH * 2, CW * 4, 4), np.float32)
-    for i, st in enumerate(ST): A[(i // 4) * CH:(i // 4 + 1) * CH, (i % 4) * CW:(i % 4 + 1) * CW] = cell(i, st)
+    with ThreadPoolExecutor(max_workers=min(9, os.cpu_count() or 4)) as ex:
+        f_cells = [ex.submit(cell, i, st) for i, st in enumerate(ST)]
+        f_hum = ex.submit(humus)
+        for i, fut in enumerate(f_cells):
+            A[(i // 4) * CH:(i // 4 + 1) * CH, (i % 4) * CW:(i % 4 + 1) * CW] = fut.result()
+        h, c = f_hum.result()
     A = A[::-1]                                                  # image row 0 is v = 1
-    cv2.imwrite(f'{OUT}/leaf_col.png', (A[..., 2::-1] * 255 + .5).astype(np.uint8)); cv2.imwrite(f'{OUT}/leaf_vein.png', (A[..., 3] * 255).astype(np.uint8))
-    h, c = humus(); np.save(f'{OUT}/humus_h.npy', h.astype(np.float32))
-    cv2.imwrite(f'{OUT}/humus_col.png', (srgb(c)[..., ::-1] * 255 + .5).astype(np.uint8)); cv2.imwrite(f'{OUT}/humus_h.png', np.clip(h / h.max() * 65535, 0, 65535).astype(np.uint16))
-    # preview with true silhouettes
-    pv = np.ones((CH * 2, CW * 4, 3), np.float32)
-    t = np.linspace(0, 1, 400)
-    for i in range(8):
-        a = np.stack(LS.planform(t, np.ones_like(t), i), 1); b = np.stack(LS.planform(t[::-1], -np.ones_like(t), i), 1); p = np.concatenate([a, b])
-        u, v = LS.atlas_uv(p[:, 0], p[:, 1], i); m = np.zeros(pv.shape[:2], np.uint8)
-        cv2.fillPoly(m, [np.int32(np.stack([u * CW * 4, (1 - v) * CH * 2], 1) * 16)], 255, cv2.LINE_AA, 4); m = (m / 255.)[..., None]
-        pv = pv * (1 - m) + A[..., :3] * m
-    cv2.imwrite(f'{OUT}/_prev_leaf.png', cv2.resize((pv[..., ::-1] * 255).astype(np.uint8), (2048, 640), interpolation=cv2.INTER_AREA))
+    with ThreadPoolExecutor(max_workers=4) as ex:
+        futs = [
+            ex.submit(cv2.imwrite, f'{OUT}/leaf_col.png', (A[..., 2::-1] * 255 + .5).astype(np.uint8), png_fast),
+            ex.submit(cv2.imwrite, f'{OUT}/leaf_vein.png', (A[..., 3] * 255).astype(np.uint8), png_fast),
+            ex.submit(np.save, f'{OUT}/humus_h.npy', h.astype(np.float32)),
+            ex.submit(cv2.imwrite, f'{OUT}/humus_col.png', (srgb(c)[..., ::-1] * 255 + .5).astype(np.uint8), png_fast),
+            ex.submit(cv2.imwrite, f'{OUT}/humus_h.png', np.clip(h / h.max() * 65535, 0, 65535).astype(np.uint16), png_fast),
+        ]
+        for f in futs: f.result()
+    if os.environ.get('SQUIRREL_PREVIEW') == '1' or '--preview' in sys.argv:
+        pv = np.ones((CH * 2, CW * 4, 3), np.float32)
+        t = np.linspace(0, 1, 400)
+        for i in range(8):
+            a = np.stack(LS.planform(t, np.ones_like(t), i), 1); b = np.stack(LS.planform(t[::-1], -np.ones_like(t), i), 1); p = np.concatenate([a, b])
+            u, v = LS.atlas_uv(p[:, 0], p[:, 1], i); m = np.zeros(pv.shape[:2], np.uint8)
+            cv2.fillPoly(m, [np.int32(np.stack([u * CW * 4, (1 - v) * CH * 2], 1) * 16)], 255, cv2.LINE_AA, 4); m = (m / 255.)[..., None]
+            pv = pv * (1 - m) + A[..., :3] * m
+        cv2.imwrite(f'{OUT}/_prev_leaf.png', cv2.resize((pv[..., ::-1] * 255).astype(np.uint8), (2048, 640), interpolation=cv2.INTER_AREA), png_fast)

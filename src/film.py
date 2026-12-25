@@ -30,10 +30,10 @@ D = np.radians
 def load(n, k='m_v'): d = np.load(GEO + n + '.npz'); v = d[k]; return v[np.unique(d['m_f'])] if k == 'm_v' else v     # drop vertices no face uses
 class Top:                                                          # upper skin of a near-horizontal limb: z(x, y)
     def __init__(s, file, ax): v = load(file); a = np.interp(v[:, 0], *ax); v = v[v[:, 2] > a]; s.k = cKDTree(v[:, :2]); s.z = v[:, 2]
-    def __call__(s, x, y): d, i = s.k.query(np.stack([x, y], -1), k=8); return s.z[i].max(-1)
+    def __call__(s, x, y): d, i = s.k.query(np.stack([x, y], -1), k=8, workers=-1); return s.z[i].max(-1)
 _s = np.linspace(0, 5, 2000); LIMB = Top('limb', (limb_axis(_s)[:, 0], limb_axis(_s)[:, 2])); LAND = Top('land', (land_axis(_s)[:, 0], land_axis(_s)[:, 2]))
 _t = load('trunk'); _t = _t[_t[:, 2] < 6.9]; _a = np.arctan2(_t[:, 1], _t[:, 0]); _r = np.hypot(_t[:, 0], _t[:, 1]); TK = cKDTree(np.stack([_a * .33, _t[:, 2]], 1))
-def trunk_fine(a, z): d, i = TK.query(np.stack([np.asarray(a) * .33, z], -1), k=10); return _r[i].max(-1) - .001
+def trunk_fine(a, z): d, i = TK.query(np.stack([np.asarray(a) * .33, z], -1), k=10, workers=-1); return _r[i].max(-1) - .001
 _hb, _ea, _ez = np.histogram2d(_a, _t[:, 2], bins=(120, 350), range=((-np.pi, np.pi), (0, 7)), weights=_r); _hn = np.histogram2d(_a, _t[:, 2], bins=(120, 350), range=((-np.pi, np.pi), (0, 7)))[0]
 _g = (gaussian_filter(_hb, (1.6, 2.2), mode=('wrap', 'nearest')) / (gaussian_filter(_hn, (1.6, 2.2), mode=('wrap', 'nearest')) + 1e-9))
 from scipy.interpolate import RegularGridInterpolator
@@ -176,9 +176,13 @@ def main():
     O['tau'] = (np.cumsum(O['slow'][:, 1]) - O['slow'][0, 1])[:, None] / FPS + np.array([-.25, 0, .25]) / FPS * O['slow'][:, 1:2]; O['seg'] = seg
     O['steps'] = np.array(sorted(sum((p['steps'] for p in PT), []))); np.savez(sys.argv[1] + '/track.npz', **{k: v.astype(np.float64) for k, v in O.items()}); report(O)
 def report(O):
+    import os
+    if os.environ.get('SQUIRREL_FAST') == '1':
+        print('track baked (fast mode, 900 frames)', flush=True)
+        return
     e = O['eye'][:, 1]; v = np.linalg.norm(np.diff(e, axis=0), axis=1) * FPS; R = O['R'][:, 1]; an = np.degrees(np.arccos(np.clip((np.einsum('nij,nij->n', R[1:], R[:-1]) - 1) / 2, -1, 1))); cut = [int(np.ceil(c * FPS)) - 1 for c in CUTS]; v[cut] = 0; an[cut] = 0
     print('speed max %.2f m/s at frame %d; turn max %.1f deg/frame at %d' % (v.max(), v.argmax(), an.max(), an.argmax()))
-    K = cKDTree(np.concatenate([load(k)[::3] for k in ('trunk', 'limb', 'land', 'cavity')])); d = K.query(e)[0]; g = e[:, 2] - gz(e[:, 0], e[:, 1]); b = np.minimum(d, np.where((e[:, 0] > -.4) & (e[:, 0] < 4.4) & (e[:, 1] < 3.5) & (e[:, 2] < 1), g, 9)); print('closest wood/ground cm:', ' '.join('%d:%.1f' % (i, b[i] * 100) for i in np.argsort(b)[:12]))
+    K = cKDTree(np.concatenate([load(k)[::3] for k in ('trunk', 'limb', 'land', 'cavity')])); d = K.query(e, workers=-1)[0]; g = e[:, 2] - gz(e[:, 0], e[:, 1]); b = np.minimum(d, np.where((e[:, 0] > -.4) & (e[:, 0] < 4.4) & (e[:, 1] < 3.5) & (e[:, 2] < 1), g, 9)); print('closest wood/ground cm:', ' '.join('%d:%.1f' % (i, b[i] * 100) for i in np.argsort(b)[:12]))
     for nm in 'LR':
         c = np.einsum('nij,ni->nj', R, O['w' + nm][:, 1] - e); ang = np.degrees(np.arctan2(np.abs(c[:, 1]), -c[:, 2])); vis = (-c[:, 2] > .015) & (np.abs(np.arctan2(c[:, 0], -c[:, 2])) < D(50)) & (np.arctan2(c[:, 1], np.hypot(c[:, 0], c[:, 2])) > D(-28)) & (np.arctan2(c[:, 1], np.hypot(c[:, 0], c[:, 2])) < D(28)); s = ''.join('#' if q else '.' for q in vis[::5]); print('paw', nm, 'in frame %d/900' % vis.sum(), s)
 if __name__ == '__main__': main()

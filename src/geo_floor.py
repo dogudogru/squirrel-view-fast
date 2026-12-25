@@ -118,11 +118,13 @@ def shroom():
     parts['agill'] = gills(.006, R * .97, .0085, .0005, 90, .0055); s = np.linspace(0, 1, 40)
     parts['astem'] = lathe(np.stack([.0066 + .0052 * np.exp(-(s / .16) ** 2) + .0009 * np.sin(s * 60) * np.exp(-(s / .2) ** 2) + .010 * np.exp(-((s - .74) / .012) ** 2), -.082 + .092 * s], -1), 48, .03, 8)
     w = []; n = 0
+    from scipy.interpolate import interp1d
+    pr = smooth([[1e-5, .021], [R * .45, .0185], [R * .85, .009], [R, .0005]], 60)
+    pr_fn = interp1d(pr[:, 0], pr[:, 1], bounds_error=False, fill_value='extrapolate')
     for i in range(300):
         a = i * 2.39996; r = R * np.sqrt((i + .5) / 300) * .97
         if g.random() < .45: continue
-        from scipy.interpolate import interp1d
-        pr = smooth([[1e-5, .021], [R * .45, .0185], [R * .85, .009], [R, .0005]], 60); z = interp1d(pr[:, 0], pr[:, 1], bounds_error=False, fill_value='extrapolate')(r); sz = g.uniform(.0010, .0032) * (1.1 - .5 * r / R); t, p = np.meshgrid(np.linspace(0, np.pi / 2, 4), np.linspace(0, 2 * np.pi, 7, endpoint=False), indexing='ij'); v = np.stack([np.sin(t) * np.cos(p), np.sin(t) * np.sin(p), np.cos(t) * .55], -1).reshape(-1, 3) * sz * g.uniform(.75, 1.25, (28, 1))
+        z = pr_fn(r); sz = g.uniform(.0010, .0032) * (1.1 - .5 * r / R); t, p = np.meshgrid(np.linspace(0, np.pi / 2, 4), np.linspace(0, 2 * np.pi, 7, endpoint=False), indexing='ij'); v = np.stack([np.sin(t) * np.cos(p), np.sin(t) * np.sin(p), np.cos(t) * .55], -1).reshape(-1, 3) * sz * g.uniform(.75, 1.25, (28, 1))
         slope = np.interp(r, [0, R * .45, R * .85, R], [0, .28, .85, 1.4]); w.append(dict(v=v @ rot([-np.sin(a), np.cos(a), 0], np.arctan(slope)).T + [r * np.cos(a), r * np.sin(a), z - .0003], f=grid_faces(4, 7, True), uv=np.zeros((28, 2)), c=np.zeros(28)))
     parts['awart'] = merge(w); save(f'{OUT}/shroom.npz', **parts)
 
@@ -183,4 +185,15 @@ def twigs():
         parts[f'G{q}'] = merge(ms)
     save(f'{OUT}/twigs.npz', **parts)
 
-for w in WHAT: globals()[w]()
+def _run_floor(w):
+    globals()[w]()
+
+if __name__ == '__main__':
+    import os
+    from concurrent.futures import ProcessPoolExecutor
+    os.makedirs(OUT, exist_ok=True)
+    if len(WHAT) > 1:
+        with ProcessPoolExecutor(max_workers=min(4, len(WHAT), os.cpu_count() or 2)) as ex:
+            list(ex.map(_run_floor, WHAT))
+    else:
+        for w in WHAT: _run_floor(w)

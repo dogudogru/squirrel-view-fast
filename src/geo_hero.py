@@ -90,4 +90,12 @@ def cavity():
     return dict(v=V.reshape(-1, 3), f=grid_faces(len(q), len(a), True), uv=U.reshape(-1, 2), c=ins.reshape(-1), h=rel.reshape(-1))
 
 if __name__ == '__main__':
-    for w in WHAT: save(f'{OUT}/{w}.npz', m=globals()[w]())
+    import os
+    from concurrent.futures import ThreadPoolExecutor
+    os.makedirs(OUT, exist_ok=True)
+    def _run(w): save(f'{OUT}/{w}.npz', m=globals()[w]())
+    if len(WHAT) > 1:
+        with ThreadPoolExecutor(max_workers=min(len(WHAT), os.cpu_count() or 4)) as ex:
+            list(ex.map(_run, WHAT))
+    else:
+        for w in WHAT: _run(w)

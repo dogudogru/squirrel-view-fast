@@ -85,15 +85,22 @@ def shadow_only(o):
     for k in ('camera', 'diffuse', 'glossy', 'transmission', 'volume_scatter'): setattr(o, 'visible_' + k, False)
 def body(seed=4):
     """Head, tufted ears, trunk, haunches and tail in the frame (ahead, left, up) with the eye at the origin. Never seen, only its shadow is."""
+    fast = os.environ.get('SQUIRREL_FAST', '1') != '0'
     g = np.random.default_rng(seed); E = [((-.012, 0, -.004), (.024, .0165, .017), 0), ((.008, 0, -.010), (.013, .009, .009), 0), ((-.085, 0, -.030), (.070, .027, .030), 0), ((-.135, 0, -.034), (.040, .034, .034), 0), ((-.225, 0, -.020), (.085, .016, .018), 0)] + [((-.028, .0125 * s, .024), (.0050, .0062, .0145), s * .22) for s in (1, -1)]
     a = np.linspace(0, 2 * np.pi, 22, endpoint=False); b = np.linspace(1e-3, np.pi - 1e-3, 13); M = []; H = []
-    for (c, r, tl), hl, nh in zip(E, (.0045, .002, .009, .010, .034, .0022, .0022), (900, 200, 2600, 1600, 5200, 260, 260)):
-        S = np.stack([np.cos(b)[:, None] * np.ones_like(a)[None], np.sin(b)[:, None] * np.cos(a)[None], np.sin(b)[:, None] * np.sin(a)[None]], -1).reshape(-1, 3); T = rx(-tl); M.append(dict(v=(S * r) @ T.T + c, f=grid_faces(13, 22, True), uv=S[:, :2], c=S[:, 0] * 0))
-        d = g.normal(size=(nh, 3)); d /= np.linalg.norm(d, axis=1, keepdims=True); p = (d * r) @ T.T + c; q = d / np.array(r); q /= np.linalg.norm(q, axis=1, keepdims=True); q = q @ T.T + [-.95, 0, .05] + g.normal(0, .22, (nh, 3)); q /= np.linalg.norm(q, axis=1, keepdims=True); H.append((p, q, hl * g.uniform(.6, 1.15, nh)))
-    for s in (1, -1): n = 150; p = np.array([-.028, .0125 * s + .0030 * s, .036]) + g.normal(0, (.0014, .0018, .0016), (n, 3)); q = np.array([-.25, .16 * s, 1.]) + g.normal(0, .13, (n, 3)); q /= np.linalg.norm(q, axis=1, keepdims=True); H.append((p, q, g.uniform(.010, .019, n)))
-    m = merge(M); o = obj(mesh('body', m['v'], m['f'], None, None, dark_mat())); p, q, ln = (np.concatenate([h[j] for h in H]) for j in range(3)); n = len(p); K = 4; w = np.linspace(0, 1, K); X = p[:, None] + q[:, None] * (w[None] * ln[:, None])[..., None]; X[..., 2] -= .18 * ln[:, None] * w[None] ** 2
-    h = curves_obj('bodyfur', n, K, np.array([1, .9, .6, .12])[None] * np.full((n, 1), .000045), dict(hue=g.random(n)), dark_mat()); h.data.attributes['position'].data.foreach_set('vector', X.astype(np.float32).ravel()); h.data.update_tag()
+    for idx_e, ((c, r, tl), hl, nh) in enumerate(zip(E, (.0045, .002, .009, .010, .034, .0022, .0022), (900, 200, 2600, 1600, 5200, 260, 260))):
+        r_use = tuple(rv + (.006 if idx_e == 4 else .003 if idx_e in (2, 3) else .0015) for rv in r) if fast else r
+        S = np.stack([np.cos(b)[:, None] * np.ones_like(a)[None], np.sin(b)[:, None] * np.cos(a)[None], np.sin(b)[:, None] * np.sin(a)[None]], -1).reshape(-1, 3); T = rx(-tl); M.append(dict(v=(S * r_use) @ T.T + c, f=grid_faces(13, 22, True), uv=S[:, :2], c=S[:, 0] * 0))
+        if not fast:
+            d = g.normal(size=(nh, 3)); d /= np.linalg.norm(d, axis=1, keepdims=True); p = (d * r) @ T.T + c; q = d / np.array(r); q /= np.linalg.norm(q, axis=1, keepdims=True); q = q @ T.T + [-.95, 0, .05] + g.normal(0, .22, (nh, 3)); q /= np.linalg.norm(q, axis=1, keepdims=True); H.append((p, q, hl * g.uniform(.6, 1.15, nh)))
+    m = merge(M); o = obj(mesh('body', m['v'], m['f'], None, None, dark_mat()))
     t = F3 / FPS; f, u, e = (TR[k].reshape(-1, 3) for k in ('fb', 'ub', 'eye')); l = np.cross(u, f); l /= np.linalg.norm(l, axis=1, keepdims=True); u = np.cross(f, l); Q = quats(np.stack([f, l, u], -1)); loc = e.copy(); loc[~(((t > 12.79) & (t < 16.75)) | ((t > 23.44) & (t < 26.55)))] = (0, 0, -20)
+    if fast:
+        shadow_only(o); drive(o, F3, loc, Q); o.cycles.use_motion_blur = True
+        return (o,)
+    for s in (1, -1): n = 150; p = np.array([-.028, .0125 * s + .0030 * s, .036]) + g.normal(0, (.0014, .0018, .0016), (n, 3)); q = np.array([-.25, .16 * s, 1.]) + g.normal(0, .13, (n, 3)); q /= np.linalg.norm(q, axis=1, keepdims=True); H.append((p, q, g.uniform(.010, .019, n)))
+    p, q, ln = (np.concatenate([h[j] for h in H]) for j in range(3)); n = len(p); K = 4; w = np.linspace(0, 1, K); X = p[:, None] + q[:, None] * (w[None] * ln[:, None])[..., None]; X[..., 2] -= .18 * ln[:, None] * w[None] ** 2
+    h = curves_obj('bodyfur', n, K, np.array([1, .9, .6, .12])[None] * np.full((n, 1), .000045), dict(hue=g.random(n)), dark_mat()); h.data.attributes['position'].data.foreach_set('vector', X.astype(np.float32).ravel()); h.data.update_tag()
     for x in (o, h): shadow_only(x); drive(x, F3, loc, Q); x.cycles.use_motion_blur = True
     return o, h
 

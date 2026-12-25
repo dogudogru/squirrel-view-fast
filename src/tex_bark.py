@@ -64,20 +64,30 @@ def micro(N=1024, S=.1):
     return hh - hh.min(), np.clip(v, .3, 1.9)
 
 if __name__ == '__main__':
-    hgt, col = macro()
-    np.save(f'{OUT}/bark_h.npy', hgt.astype(np.float32)); cv2.imwrite(f'{OUT}/bark_full.png', np.clip(hgt / .04 * 65535, 0, 65535).astype(np.uint16))
+    from concurrent.futures import ThreadPoolExecutor
+    png_fast = [cv2.IMWRITE_PNG_COMPRESSION, 1]
+    with ThreadPoolExecutor(max_workers=2) as ex:
+        f_mac = ex.submit(macro)
+        f_mic = ex.submit(micro)
+        hgt, col = f_mac.result()
+        mh, mv = f_mic.result()
     res = hgt - wrapblur(hgt, 5.0)                              # sub-geometry relief for bump
-    cv2.imwrite(f'{OUT}/bark_bump.png', np.clip((res / .004 + .5) * 65535, 0, 65535).astype(np.uint16))
-    cv2.imwrite(f'{OUT}/bark_col.png', (srgb(col)[..., ::-1] * 255 + .5).astype(np.uint8))
-    mh, mv = micro()
-    cv2.imwrite(f'{OUT}/bark_micro_h.png', np.clip(mh / mh.max() * 65535, 0, 65535).astype(np.uint16))
-    cv2.imwrite(f'{OUT}/bark_micro_v.png', (np.clip(mv / 2, 0, 1) * 255).astype(np.uint8))
+    with ThreadPoolExecutor(max_workers=4) as ex:
+        futs = [
+            ex.submit(np.save, f'{OUT}/bark_h.npy', hgt.astype(np.float32)),
+            ex.submit(cv2.imwrite, f'{OUT}/bark_full.png', np.clip(hgt / .04 * 65535, 0, 65535).astype(np.uint16), png_fast),
+            ex.submit(cv2.imwrite, f'{OUT}/bark_bump.png', np.clip((res / .004 + .5) * 65535, 0, 65535).astype(np.uint16), png_fast),
+            ex.submit(cv2.imwrite, f'{OUT}/bark_col.png', (srgb(col)[..., ::-1] * 255 + .5).astype(np.uint8), png_fast),
+            ex.submit(cv2.imwrite, f'{OUT}/bark_micro_h.png', np.clip(mh / mh.max() * 65535, 0, 65535).astype(np.uint16), png_fast),
+            ex.submit(cv2.imwrite, f'{OUT}/bark_micro_v.png', (np.clip(mv / 2, 0, 1) * 255).astype(np.uint8), png_fast),
+        ]
+        for f in futs: f.result()
     print('height range (mm)', hgt.max() * 1e3, 'mean', hgt.mean() * 1e3, 'micro (mm)', mh.max() * 1e3, 'albedo', col.mean((0, 1)))
-    # look-dev preview: relit height * albedo
-    gy, gx = np.gradient(hgt, 1.6 / 4096)
-    nz = 1 / np.sqrt(1 + gx ** 2 + gy ** 2); L = np.array([-.55, -.35, .75]); L /= np.linalg.norm(L)
-    sh = np.clip((-gx * L[0] - gy * L[1] + L[2]) * nz, 0, 1)
-    pv = srgb(np.clip(col * (sh * 2.6 + .25)[..., None], 0, 1))
-    a = cv2.resize((pv * 255).astype(np.uint8), (512, 1024), interpolation=cv2.INTER_AREA)
-    b = (pv[1000:2024, 500:1524] * 255).astype(np.uint8)
-    cv2.imwrite(f'{OUT}/_prev_bark.png', np.hstack([a, b])[..., ::-1])
+    if os.environ.get('SQUIRREL_PREVIEW') == '1' or '--preview' in sys.argv:
+        gy, gx = np.gradient(hgt, 1.6 / 4096)
+        nz = 1 / np.sqrt(1 + gx ** 2 + gy ** 2); L = np.array([-.55, -.35, .75]); L /= np.linalg.norm(L)
+        sh = np.clip((-gx * L[0] - gy * L[1] + L[2]) * nz, 0, 1)
+        pv = srgb(np.clip(col * (sh * 2.6 + .25)[..., None], 0, 1))
+        a = cv2.resize((pv * 255).astype(np.uint8), (512, 1024), interpolation=cv2.INTER_AREA)
+        b = (pv[1000:2024, 500:1524] * 255).astype(np.uint8)
+        cv2.imwrite(f'{OUT}/_prev_bark.png', np.hstack([a, b])[..., ::-1], png_fast)

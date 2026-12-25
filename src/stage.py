@@ -11,8 +11,16 @@ def sun_vec(az=SUN_AZ, el=SUN_EL): return np.array([math.cos(el) * math.cos(az),
 
 def light(az=SUN_AZ, el=SUN_EL, sun=5.2, sky=.16, col=(1.0, .86, .68)):
     sc = bpy.context.scene; L = bpy.data.lights.new('sun', 'SUN'); L.energy = sun; L.angle = .0093; L.color = col; o = obj(L, 'sun'); o.rotation_mode = 'QUATERNION'; o.rotation_quaternion = Vector(sun_vec(az, el)).to_track_quat('Z', 'Y')
-    w = bpy.data.worlds.new('sky'); sc.world = w; w.use_nodes = True; t = NT(w.node_tree); s = t.n('ShaderNodeTexSky'); s.sky_type = 'MULTIPLE_SCATTERING'; s.sun_disc = False; s.sun_elevation = el; s.sun_rotation = math.pi / 2 - az; s.altitude = 200; s.air_density = 1.0; s.aerosol_density = 2.2
-    dv = t.n('ShaderNodeSeparateXYZ', {0: t.n('ShaderNodeTexCoord').outputs['Generated']}).outputs; zz = t.m('MAXIMUM', dv[2], .06); q = t.n('ShaderNodeCombineXYZ', {0: t.m('DIVIDE', dv[0], zz), 1: t.m('MULTIPLY', t.m('DIVIDE', dv[1], zz), 2.6), 2: 3.7}); cl = t.rng(t.noise(q, 1.15, 7, .62, .9), .47, .78, 0, .62, True); col_ = t.mix(cl, s, (6.6, 6.8, 7.1, 1)); t.n('ShaderNodeOutputWorld', {0: t.n('ShaderNodeBackground', {0: col_, 1: sky})}); w.cycles.sampling_method = 'MANUAL'; w.cycles.sample_map_resolution = 512; return o
+    w = bpy.data.worlds.new('sky'); sc.world = w; w.use_nodes = True; t = NT(w.node_tree)
+    baked = ROOT + '/build/sky_env.exr'
+    if os.path.exists(baked) and os.environ.get('SQUIRREL_BAKE_SKY', '1') != '0':
+        im = bpy.data.images.load(baked, check_existing=True); im.colorspace_settings.name = 'Linear Rec.709' if 'Linear Rec.709' in [x.identifier for x in im.colorspace_settings.bl_rna.properties['name'].enum_items] else 'Linear'
+        env = t.n('ShaderNodeTexEnvironment', image=im)
+        t.n('ShaderNodeOutputWorld', {0: t.n('ShaderNodeBackground', {0: env.outputs[0], 1: sky / .21})})
+    else:
+        s = t.n('ShaderNodeTexSky'); s.sky_type = 'MULTIPLE_SCATTERING'; s.sun_disc = False; s.sun_elevation = el; s.sun_rotation = math.pi / 2 - az; s.altitude = 200; s.air_density = 1.0; s.aerosol_density = 2.2
+        dv = t.n('ShaderNodeSeparateXYZ', {0: t.n('ShaderNodeTexCoord').outputs['Generated']}).outputs; zz = t.m('MAXIMUM', dv[2], .06); q = t.n('ShaderNodeCombineXYZ', {0: t.m('DIVIDE', dv[0], zz), 1: t.m('MULTIPLY', t.m('DIVIDE', dv[1], zz), 2.6), 2: 3.7}); cl = t.rng(t.noise(q, 1.15, 7, .62, .9), .47, .78, 0, .62, True); col_ = t.mix(cl, s, (6.6, 6.8, 7.1, 1)); t.n('ShaderNodeOutputWorld', {0: t.n('ShaderNodeBackground', {0: col_, 1: sky})})
+    w.cycles.sampling_method = 'MANUAL'; w.cycles.sample_map_resolution = 512; return o
 
 _tree = {}
 def tree_mesh(k):

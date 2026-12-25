@@ -84,11 +84,22 @@ JOBS = dict(
     under2=lambda: tree(43, H=4.2, r=.030, crown=.7, prim=17, plen=(.8, 1.5), sec=7, slen=(.3, .6), tw=4, tlen=(.12, .25), nl=8, leaf_size=.085, rise=.15, cells=(0, 2, 3), cw=(.45, .40, .15), lean=.04))
 near = leaf(3, 0, 24, 4, .20, .55, .22, .2, .02, 5, petiole=True)
 JOBS.update({f'br{i}': (lambda i=i: tree(80 + i, H=1.9 + .35 * i, r=.017, crown=.22, prim=13 + 2 * i, plen=(.45, .95), sec=5, slen=(.18, .42), tw=4, tlen=(.07, .16), nl=7, leaf_size=.108, rise=.25, tpl=near, cells=(0, 1, 2, 3), cw=[(.55, .25, .17, .03), (.40, .15, .33, .12), (.62, .28, .10, .0)][i], lean=.05)) for i in range(3)})
-for w in WHAT:
+def _run_job(args):
+    out, w = args
     if w == 'sprays':
         parts = {}
         for i in range(6):
             a, b = spray(60 + i, L=.34 + .05 * (i % 4), n2=5 + i % 3, cells=(0, 1, 2, 3), cw=(.52, .18, .22, .08) if i < 4 else (.15, .1, .4, .35)); parts[f'w{i}'] = a; parts[f'l{i}'] = b
-        save(f'{OUT}/sprays.npz', **parts)
+        save(f'{out}/sprays.npz', **parts)
     else:
-        a, b, S = JOBS[w](); save(f'{OUT}/{w}.npz', wood=a, leaf=b, **(dict(fine=fine(S, 900)) if w[:2] in ('un', 'br') else {}))
+        a, b, S = JOBS[w](); save(f'{out}/{w}.npz', wood=a, leaf=b, **(dict(fine=fine(S, 900)) if w[:2] in ('un', 'br') else {}))
+
+if __name__ == '__main__':
+    import os
+    from concurrent.futures import ProcessPoolExecutor
+    os.makedirs(OUT, exist_ok=True)
+    if len(WHAT) > 1:
+        with ProcessPoolExecutor(max_workers=min(4, len(WHAT), os.cpu_count() or 2)) as ex:
+            list(ex.map(_run_job, [(OUT, w) for w in WHAT]))
+    else:
+        for w in WHAT: _run_job((OUT, w))

@@ -98,10 +98,67 @@ def euler_from(X, Z):
     X = X / np.linalg.norm(X, axis=1, keepdims=True); Y = np.cross(Z, X); Y /= np.linalg.norm(Y, axis=1, keepdims=True) + 1e-12; Zz = np.cross(X, Y)
     return np.stack([np.arctan2(Y[:, 2], Zz[:, 2]), -np.arcsin(np.clip(X[:, 2], -1, 1)), np.arctan2(X[:, 1], X[:, 0])], 1)
 
+def _pick_backend(prefs):
+    req = os.environ.get('SQUIRREL_DEVICE', '').upper().strip()
+    order = [req] if req else ['OPTIX', 'CUDA', 'HIP', 'ONEAPI', 'METAL']
+    for kind in order:
+        if kind == 'CPU':
+            return 'CPU', []
+        try:
+            prefs.compute_device_type = kind
+            prefs.get_devices()
+        except Exception:
+            continue
+        gpus = [d for d in prefs.devices if d.type == kind]
+        if gpus:
+            for d in prefs.devices:
+                d.use = (d.type == kind)
+            return kind, [d.name for d in gpus]
+    try:
+        prefs.compute_device_type = 'NONE'
+        prefs.get_devices()
+    except Exception:
+        pass
+    return 'CPU', []
+
 def device(spp=32, denoise=True, w=1920, h=1080):
-    p = bpy.context.preferences.addons['cycles'].preferences; p.compute_device_type = 'METAL'; p.get_devices()
-    for d in p.devices: d.use = d.type == 'METAL'
-    sc = bpy.context.scene; r = sc.render; r.engine = 'CYCLES'; c = sc.cycles; c.device = 'GPU'; c.samples = spp; c.use_adaptive_sampling = False; c.use_denoising = denoise; c.denoiser = 'OPENIMAGEDENOISE'; c.denoising_use_gpu = True; c.denoising_input_passes = 'RGB_ALBEDO_NORMAL'
-    c.max_bounces = 7; c.diffuse_bounces = 3; c.glossy_bounces = 2; c.transmission_bounces = 5; c.transparent_max_bounces = 6; c.volume_bounces = 0; c.caustics_reflective = False; c.caustics_refractive = False; c.sample_clamp_indirect = 6; c.blur_glossy = .5; c.use_light_tree = False
-    r.resolution_x, r.resolution_y, r.resolution_percentage = w, h, 100; r.use_persistent_data = True; r.film_transparent = False
+    p = bpy.context.preferences.addons['cycles'].preferences
+    backend, names = _pick_backend(p)
+    sc = bpy.context.scene; r = sc.render; r.engine = 'CYCLES'; c = sc.cycles
+    c.device = 'GPU' if backend != 'CPU' else 'CPU'
+    c.samples = spp
+    use_adapt = os.environ.get('SQUIRREL_ADAPTIVE', '1') != '0'
+    c.use_adaptive_sampling = use_adapt
+    if use_adapt:
+        c.adaptive_threshold = float(os.environ.get('SQUIRREL_ADAPTIVE_THRESH', '0.04'))
+        c.adaptive_min_samples = int(os.environ.get('SQUIRREL_MIN_SAMPLES', '6'))
+    c.use_denoising = denoise
+    den_req = os.environ.get('SQUIRREL_DENOISER', '').upper().strip()
+    valid_den = {x.identifier for x in c.bl_rna.properties['denoiser'].enum_items}
+    optix_weights_ok = (os.name == 'nt') or os.path.exists('/usr/share/nvidia/nvoptix.bin')
+    if den_req and den_req in valid_den:
+        c.denoiser = den_req
+    elif backend == 'OPTIX' and 'OPTIX' in valid_den and optix_weights_ok:
+        c.denoiser = 'OPTIX'
+    else:
+        c.denoiser = 'OPENIMAGEDENOISE'
+    if hasattr(c, 'denoising_use_gpu'):
+        c.denoising_use_gpu = (backend != 'CPU')
+    c.denoising_input_passes = 'RGB_ALBEDO_NORMAL'
+    if hasattr(c, 'auto_scrambling_distance'):
+        c.auto_scrambling_distance = True
+    fast = os.environ.get('SQUIRREL_FAST', '1') != '0'
+    c.max_bounces = 5 if fast else 7
+    c.diffuse_bounces = 3
+    c.glossy_bounces = 2
+    c.transmission_bounces = 0 if fast else 5
+    c.transparent_max_bounces = 0 if fast else 6
+    c.volume_bounces = 0
+    c.caustics_reflective = False; c.caustics_refractive = False
+    c.sample_clamp_indirect = 6; c.blur_glossy = .5; c.use_light_tree = False
+    res_pct = int(os.environ.get('SQUIRREL_RES_PCT', '100'))
+    r.resolution_x, r.resolution_y, r.resolution_percentage = w, h, res_pct
+    r.use_persistent_data = True; r.film_transparent = False
+    sc['_squirrel_backend'] = backend
+    print(f'@@ device {backend} {names} denoiser={c.denoiser} adapt={use_adapt} res={res_pct}%', flush=True)
     return sc

@@ -40,7 +40,8 @@ class Limb:
     PARTS = (('hand', 1), ('fore', 0), ('upper', 17))
     def __init__(s, side):
         s.p = p = Paw(GEO + 'paw.npz', side); s.n = n = 'L' if side > 0 else 'R'; k = p.loc.shape[1]; s.skin = obj(mesh('paw' + n, p.V, p.F, None, dict(rest=p.V), skin_mat())); s.claw = obj(mesh('claw' + n, p.CV, p.CF, None, dict(c=p.CC), claw_mat()))
-        taper = np.array([1.0, .95, .62, .10]); r = np.where(p.hx > .010, .000030, np.where(p.hx > -.004, .000036, .000043)) * np.where(p.hue > 1.2, 1.35, 1); s.ix = [np.nonzero(m)[0] for m in (p.hx > -.002, (p.hx <= -.002) & (p.hx > -.050), p.hx <= -.050)]
+        rad_scale = math.sqrt(98000.0 / max(len(p.hx), 1))
+        taper = np.array([1.0, .95, .62, .10]); r = np.where(p.hx > .010, .000030, np.where(p.hx > -.004, .000036, .000043)) * np.where(p.hue > 1.2, 1.35, 1) * rad_scale; s.ix = [np.nonzero(m)[0] for m in (p.hx > -.002, (p.hx <= -.002) & (p.hx > -.050), p.hx <= -.050)]
         s.fur = [curves_obj(f'fur_{q}{n}', len(i), k, r[i, None] * taper[None], dict(hx=p.hx[i], hz=p.hz[i], hue=p.hue[i]), fur_mat()) for (q, _), i in zip(s.PARTS, s.ix)]; s.parts = [s.skin, s.claw, *s.fur]
     def sweep(s, frames, poses, drive, quats):
         """poses[frame][-1, 0, +1]: pose tuples over the shutter -> transforms relative to mid-shutter, as f-curves."""

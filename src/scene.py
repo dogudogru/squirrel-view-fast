@@ -68,7 +68,8 @@ class Film:
         s.sc = sc = device(spp); sc.render.fps = FPS; sc.frame_start = 0; sc.frame_end = NF - 1; light(sun=9.5, sky=.21, col=(1.0, .83, .62)); s.cam = camera(); s.root = home(); neighbour(); dress_moss(); forest(); floor_far(); carpet(keep=outside); s.A, s.L = build(); s.tw, s.near = twigs_near()
         s.crumb = bpy.data.objects['specks'].data; s.crumb_z = s.crumb.vertices[752].co.z
         for o in bpy.data.objects: o.cycles.use_motion_blur = False
-        sc.cycles_curves.shape = 'RIBBONS'; sc.cycles_curves.subdivisions = 2; s.P = {1: Limb(1), -1: Limb(-1)}; drive_camera(s.cam);
+        s.fast = os.environ.get('SQUIRREL_FAST', '1') != '0'
+        sc.cycles_curves.shape = 'RIBBONS'; sc.cycles_curves.subdivisions = 1 if s.fast else 2; s.P = {1: Limb(1), -1: Limb(-1)}; drive_camera(s.cam);
         for p in s.P.values(): p.sweep(F3, [[pose(p.n, i, j) for j in range(3)] for i in range(NF)], drive, quats)
         drive_acorn(s.A); wind(s.tw, math.radians(1.5), .55); s.fall = Leaves()
         import extras as X; X.nest(); X.hollow_light(); s.tail = X.tail(); s.body = X.body(); s.hawk = X.hawk() if hawk else []; s.belly = X.belly()
@@ -76,6 +77,8 @@ class Film:
         for o in (s.fall.o, *[q for p in s.P.values() for q in p.parts]): o.cycles.use_motion_blur = True; o.cycles.use_deform_motion = not o.name.startswith('fur')
         s.cam.cycles.use_motion_blur = True; import air; air.haze(); air.sun_disc()
         r = sc.render; r.use_motion_blur = True; r.motion_blur_shutter = .42; r.motion_blur_position = 'CENTER'
+        s._floor_micro = [bpy.data.objects[nm] for nm in ('crumbs', 'scraps', 'specks', 'gmoss', 'sorrel', 'rootlets', 'hfern', 'sticks', 'grass', 'litter') if nm in bpy.data.objects]
+        s._paw_visible = {1: True, -1: True}
     def bend(s):
         """The landing limb gives way under the squirrel: rotation about its root in the neighbour oak."""
         root = land_axis(np.array([3.3]))[0]; o = bpy.data.objects['land_m']; h = root[0] - 7.05; a = -(TR['sag'].ravel()) / h; ob = [o, bpy.data.objects['moss_land']] + [q for q in s.tw if q.name.startswith('la')]
@@ -84,15 +87,46 @@ class Film:
             M = q.matrix_world.copy(); L, Q = [], []
             for x in a: T_ = Matrix.Translation(root) @ Matrix.Rotation(-x, 4, 'Y') @ Matrix.Translation(-Vector(root)) @ M; L.append(tuple(T_.translation)); Q.append(tuple(T_.to_quaternion()))
             q.scale = M.to_scale(); drive(q, F3, np.array(L), np.array(Q)); q.cycles.use_motion_blur = True
+    def _limb_needed(s, p, i):
+        """Conservative frustum + ground-shadow check for 180-deg equisolid fisheye camera."""
+        if not s.fast: return True
+        e = TR['eye'][i, 1]; R = TR['R'][i, 1]; n = p.n
+        pts = np.stack([TR['w' + n][i, 1], TR['e' + n][i, 1], TR['h' + n][i, 1]], 0)
+        cam_z = ((pts - e) @ R)[:, 2]
+        if cam_z.min() < .12:
+            return True
+        t = i / FPS
+        if (12.75 <= t <= 26.6) and np.linalg.norm(pts[0] - e) < .28:
+            return True
+        return False
     def set(s, i):
         """Bring everything to frame i."""
+        t = i / FPS
         k = 66 <= i < 384 or 712 <= i < 827          # branches in their finer wood while the eye passes among them; it changes in a blink, a cut or out of view
         for o, a, b in s.near:
             if o.data != (b if k else a): o.data = b if k else a
         z = s.crumb_z - (9 if 555 <= i <= 565 else 0)  # one crumb lies on a leaf tip just where the left hand comes down: it is brushed away
         if abs(s.crumb.vertices[752].co.z - z) > 1: s.crumb.vertices[752].co.z = z; s.crumb.update()
         sc = s.sc; sc.frame_set(i); d = s.cam.data.dof; d.focus_distance = float(TR['foc'][i, 1]); d.aperture_fstop = float(TR['fst'][i, 1]); s.fall.set(i); s.belly.at(i)
-        for p in s.P.values(): p.set(pose(p.n, i, 1), pose(p.n, i, 2), .25 / FPS)
+        if s.fast:
+            in_hollow = (t < 3.25 or t > 26.95)
+            c = sc.cycles
+            c.max_bounces = 5 if in_hollow else 4
+            c.diffuse_bounces = 3 if in_hollow else 2
+            c.glossy_bounces = 2 if in_hollow else 1
+            s.tail.hide_render = (2.35 < t < 28.65)
+            hide_body = not ((12.75 < t < 16.80) or (23.40 < t < 26.60))
+            for bo in s.body: bo.hide_render = hide_body
+            hide_hawk = not (20.90 < t < 23.50)
+            for ho in s.hawk: ho.hide_render = hide_hawk
+            deep_hollow = (t < 2.80 or t > 27.30)
+            for fo in s._floor_micro: fo.hide_render = deep_hollow
+        for side, p in s.P.items():
+            need = s._limb_needed(p, i)
+            if need != s._paw_visible[side]:
+                p.show(need); s._paw_visible[side] = need
+            if need:
+                p.set(pose(p.n, i, 1), pose(p.n, i, 2), .25 / FPS)
         sc.cycles.seed = i * 7 + 1
     def still(s, i, path, spp=None, ex=.35):
         """Preview through Blender's own view transform."""

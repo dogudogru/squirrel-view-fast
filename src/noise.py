@@ -1,7 +1,48 @@
-"""Tileable procedural noise primitives (numpy only) used by every texture generator."""
+"""Tileable procedural noise primitives (multi-core scipy.fft + optional Numba gn3)."""
 import numpy as np
 from scipy.spatial import cKDTree
 from scipy.ndimage import gaussian_filter
+try:
+    from scipy import fft as _sfft
+    def _rfft2(a): return _sfft.rfft2(a, workers=-1)
+    def _irfft2(a, s): return _sfft.irfft2(a, s=s, workers=-1)
+except Exception:
+    def _rfft2(a): return np.fft.rfft2(a)
+    def _irfft2(a, s): return np.fft.irfft2(a, s=s)
+
+try:
+    import numba as _nb
+    @_nb.njit(parallel=True, fastmath=True, cache=True)
+    def _gn3_kernel(p, G, pm):
+        n = p.shape[0]
+        out = np.empty(n, np.float32)
+        for idx in _nb.prange(n):
+            px, py, pz = p[idx, 0], p[idx, 1], p[idx, 2]
+            ix = int(np.floor(px)); iy = int(np.floor(py)); iz = int(np.floor(pz))
+            fx = px - ix; fy = py - iy; fz = pz - iz
+            ix &= 255; iy &= 255; iz &= 255
+            ux = fx * fx * fx * (fx * (fx * 6.0 - 15.0) + 10.0)
+            uy = fy * fy * fy * (fy * (fy * 6.0 - 15.0) + 10.0)
+            uz = fz * fz * fz * (fz * (fz * 6.0 - 15.0) + 10.0)
+            acc = np.float32(0.0)
+            for a in range(2):
+                wx = ux if a else (1.0 - ux)
+                p0 = pm[ix + a]
+                dx = fx - a
+                for b in range(2):
+                    wy = uy if b else (1.0 - uy)
+                    p1 = pm[p0 + ((iy + b) & 255)]
+                    dy = fy - b
+                    for c in range(2):
+                        wz = uz if c else (1.0 - uz)
+                        h = pm[p1 + ((iz + c) & 255)]
+                        dz = fz - c
+                        dot = G[h, 0] * dx + G[h, 1] * dy + G[h, 2] * dz
+                        acc += wx * wy * wz * dot
+            out[idx] = acc * np.float32(1.6)
+        return out
+except Exception:
+    _gn3_kernel = None
 
 def _freq(h, w, size_y, size_x):
     fy = np.fft.fftfreq(h, d=size_y / h)[:, None].astype(np.float32)
@@ -11,11 +52,11 @@ def _freq(h, w, size_y, size_x):
 def spectral(h, w, sy, sx, filt, seed):
     """Gaussian random field with amplitude spectrum filt(fy,fx) (cycles/metre). Tileable, unit variance."""
     r = np.random.default_rng(seed)
-    n = np.fft.rfft2(r.standard_normal((h, w), dtype=np.float32))
+    n = _rfft2(r.standard_normal((h, w), dtype=np.float32))
     fy, fx = _freq(h, w, sy, sx)
     a = filt(fy, fx).astype(np.float32)
     a[0, 0] = 0
-    out = np.fft.irfft2(n * a, s=(h, w)).astype(np.float32)
+    out = _irfft2(n * a, s=(h, w)).astype(np.float32)
     return (out - out.mean()) / (out.std() + 1e-9)
 
 def fbm(h, w, sy, sx, scale, seed, beta=1.8, aniso=1.0, lo=None):
@@ -73,6 +114,11 @@ def voronoi(h, w, sy, sx, cell_y, cell_x, seed, warp=None, jitter=0.9, k=2):
 def gn3(p, seed=0):
     """Solid gradient noise, about -1..1, for points p (..., 3) in cell units."""
     r = np.random.default_rng(seed); G = r.normal(0, 1, (256, 3)); G /= np.linalg.norm(G, axis=1, keepdims=True); pm = np.concatenate([r.permutation(256)] * 3)
+    if _gn3_kernel is not None:
+        arr = np.ascontiguousarray(p, dtype=np.float32)
+        orig_shape = arr.shape[:-1]
+        out = _gn3_kernel(arr.reshape(-1, 3), np.ascontiguousarray(G, dtype=np.float32), np.ascontiguousarray(pm, dtype=np.int32))
+        return out.reshape(orig_shape)
     i = np.floor(p).astype(np.int64); f = p - i; i &= 255; u = f * f * f * (f * (f * 6 - 15) + 10); o = 0.
     for a in (0, 1):
         for b in (0, 1):
